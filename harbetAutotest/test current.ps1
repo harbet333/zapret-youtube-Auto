@@ -72,7 +72,7 @@ Write-Host ""
 Write-Host "============================================================" -ForegroundColor Cyan
 Write-Host "       ZAPRET TEST - CURRENT SYSTEM (NO STRATEGY)" -ForegroundColor Cyan
 Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host "[INFO] No winws will be started. Testing internet as-is." -ForegroundColor Yellow
+Write-Host "[INFO] No winws/winws2 will be started. Testing internet as-is." -ForegroundColor Yellow
 
 # Wait for network to be ready (up to 60s)
 $netWaited = 0

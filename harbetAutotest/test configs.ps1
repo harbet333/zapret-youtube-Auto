@@ -86,30 +86,155 @@ if (-not $batFiles -or $batFiles.Count -eq 0) {
 }
 
 function Stop-Zapret {
-    Get-Process -Name "winws" -ErrorAction SilentlyContinue | Stop-Process -Force
+    $svc = Get-Service -Name "zapret" -ErrorAction SilentlyContinue
+    if ($svc -and $svc.Status -ne "Stopped") {
+        Stop-Service -Name "zapret" -Force -ErrorAction SilentlyContinue
+    }
+    Get-Process -Name "winws", "winws2" -ErrorAction SilentlyContinue | Stop-Process -Force
 }
 
 function Get-GameFilterValues {
     $gameFilter = "12"; $gameFilterTcp = "12"; $gameFilterUdp = "12"
     $gameFlagFile = Join-Path $utilsDir "game_filter.enabled"
-    if (Test-Path $gameFlagFile) {
-        $mode = (Get-Content $gameFlagFile -TotalCount 1).Trim()
-        if ($mode -eq "all") { $gameFilter = "1024-65535"; $gameFilterTcp = "1024-65535"; $gameFilterUdp = "1024-65535" }
-        elseif ($mode -eq "tcp") { $gameFilter = "1024-65535"; $gameFilterTcp = "1024-65535" }
-        elseif ($mode -eq "udp") { $gameFilter = "1024-65535"; $gameFilterUdp = "1024-65535" }
+    if (-not (Test-Path $gameFlagFile)) {
+        return [PSCustomObject]@{ All = $gameFilter; Tcp = $gameFilterTcp; Udp = $gameFilterUdp }
     }
+
+    function Test-GameFilterRange([string]$Range) {
+        if (-not $Range) { return $false }
+        $Range = $Range -replace '\s', ''
+        foreach ($item in ($Range -split ',')) {
+            if ($item -notmatch '^[1-9]\d*$' -and $item -notmatch '^[1-9]\d*-[1-9]\d*$') { return $false }
+            $parts = $item -split '-'
+            $p0 = $parts[0]
+            $p1 = if ($parts.Count -gt 1) { $parts[1] } else { $parts[0] }
+            if ($p0.Length -gt 5 -or $p1.Length -gt 5) { return $false }
+            $a = [int]$p0
+            $b = [int]$p1
+            if ($a -gt 65535 -or $b -gt 65535 -or $a -gt $b) { return $false }
+        }
+        return $true
+    }
+
+    $mode = ""; $tcpRange = ""; $udpRange = ""
+    $lines = @(Get-Content $gameFlagFile -ErrorAction SilentlyContinue)
+    foreach ($line in $lines) {
+        $t = $line.Trim()
+        if (-not $t) { continue }
+        if ($t -imatch '^(mode|all|tcp|udp)\s*=\s*(.*)$') {
+            $k = $matches[1].ToLower(); $v = $matches[2].Trim()
+            if ($k -eq 'mode') {
+                $mode = $v.ToLower()
+            } elseif ($k -eq 'all') {
+                $mode = 'all'
+            } elseif ($k -eq 'tcp') {
+                if ($v) { $tcpRange = $v } else { $mode = 'tcp' }
+            } elseif ($k -eq 'udp') {
+                if ($v) { $udpRange = $v } else { $mode = 'udp' }
+            }
+        } elseif (-not $mode -and $t -imatch '^(all|tcp|udp)$') {
+            $mode = $t.ToLower()   # legacy format
+        }
+    }
+
+    $tcpRange = if (Test-GameFilterRange $tcpRange) { ($tcpRange -replace '\s', '') } else { "1024-65535" }
+    $udpRange = if (Test-GameFilterRange $udpRange) { ($udpRange -replace '\s', '') } else { "1024-65535" }
+
+    if ($mode -eq 'all') { $gameFilter = $tcpRange; $gameFilterTcp = $tcpRange; $gameFilterUdp = $udpRange }
+    elseif ($mode -eq 'tcp') { $gameFilter = $tcpRange; $gameFilterTcp = $tcpRange; $gameFilterUdp = "12" }
+    elseif ($mode -eq 'udp') { $gameFilter = $udpRange; $gameFilterTcp = "12"; $gameFilterUdp = $udpRange }
+
     return [PSCustomObject]@{ All = $gameFilter; Tcp = $gameFilterTcp; Udp = $gameFilterUdp }
 }
 
-# Port of service.bat :service_install arg parsing (token split on space/tab/,/;/=, merge back, path resolution)
+function Get-YoutubeWsValues {
+    $ytFile = Join-Path $utilsDir "youtube_ws.enabled"
+    $requestedMode = $null
+    if (Test-Path $ytFile) {
+        foreach ($line in @(Get-Content $ytFile -ErrorAction SilentlyContinue)) {
+            $t = $line.Trim()
+            if ($t -imatch '^mode=([a-z][a-z0-9-]*)$') { $requestedMode = $matches[1].ToLower() }
+        }
+        if (-not $requestedMode) { $requestedMode = 'disabled' }
+    } else {
+        $requestedMode = 'ws-disorder'
+    }
+
+    $actions = ''; $extra = ''
+    switch ($requestedMode) {
+        'ws-fake' {
+            $actions = '--lua-desync=fake:blob=gz:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:repeats=5 --lua-desync=multidisorder:pos=1,midsld:ip_id=zero'
+            $extra = '--blob=gz:0x00000000'
+        }
+        'ws-disorder' { $actions = '--lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero' }
+        'ws-disorder2' { $actions = '--lua-desync=multidisorder:pos=1,sld+2,midsld+2,endhost-3:ip_id=zero' }
+        default { return [PSCustomObject]@{ Options = ''; Profile = '' } }
+    }
+
+    $options = '--wf-tcp-empty=1 --ipcache-hostname=1 --lua-init=@"..\lua\wssize-compensate.lua" --lua-init=@"..\lua\wssize-retry.lua"'
+    if ($extra) { $options = "$options $extra" }
+    $profile = '--name=GooglevideoWS --filter-tcp=443 --hostlist-domains=googlevideo.com --payload=all --in-range=-s1 --lua-desync=wssize_first_retry --lua-desync=wssize_compensate --in-range=x --lua-desync=wssize:wsize=1:scale=1 --payload=tls_client_hello ' + $actions + ' --new'
+    return [PSCustomObject]@{ Options = $options; Profile = $profile }
+}
+
+# Bat args parser: legacy (winws.exe) and new (winws2.exe)
 function Get-BatServiceArgs {
     param([string]$path)
 
     $binDir = Join-Path $rootDir "bin\"
     $listsDir = Join-Path $rootDir "lists\"
-    $gf = Get-GameFilterValues
-
     $lines = Get-Content -Path $path -Encoding UTF8
+
+    $isNew = $false
+    foreach ($line in $lines) {
+        if ($line -match '%BIN%winws2\.exe') { $isNew = $true; break }
+    }
+
+    if ($isNew) {
+        # Same logic as service.bat 2.0.0 :service_install
+        $gf = Get-GameFilterValues
+        $yt = Get-YoutubeWsValues
+        $argsList = @()
+        $capture = 0
+
+        foreach ($line in $lines) {
+            if ($capture -eq 0) {
+                if ($line -match '^\s*start\s' -and $line -match '%BIN%winws2\.exe') {
+                    $marker = '%BIN%winws2.exe'
+                    $idx = $line.IndexOf($marker)
+                    $t = $line.Substring($idx + $marker.Length).TrimStart('"').TrimStart()
+                    $capture = 1
+                } else { continue }
+            } else {
+                if (-not $line.Trim()) { continue }
+                $t = $line.TrimEnd()
+            }
+
+            $done = $false
+            if ($capture -eq 1) {
+                if ($t.EndsWith('^')) { $t = $t.Substring(0, $t.Length - 1) } else { $done = $true }
+            }
+
+            $t = $t.Trim()
+            if ($t) {
+                $t = $t.Replace('%BIN%', '.\')
+                $t = $t.Replace('%LISTS%', '..\lists\')
+                $t = $t.Replace('%LUA%', '..\lua\')
+                $t = $t.Replace('%GameFilterTCP%', $gf.Tcp)
+                $t = $t.Replace('%GameFilterUDP%', $gf.Udp)
+                $t = $t.Replace('%GameFilter%', $gf.All)
+                $t = $t.Replace('%YoutubeWSOptions%', $yt.Options)
+                $t = $t.Replace('%YoutubeWSProfile%', $yt.Profile)
+                $t = $t.Replace('"', '\"')
+                $argsList += $t
+            }
+            if ($done) { break }
+        }
+        return (@('--chdir') + $argsList) -join ' '
+    }
+
+    # Legacy parser for zapret 1.x (winws.exe)
+    $gf = Get-GameFilterValues
     $argsStr = ""
     $capture = $false
     $state = 0
@@ -191,13 +316,14 @@ function Install-ZapretService {
     Write-Host "[INFO] Enabling TCP timestamps..." -ForegroundColor DarkGray
     try { netsh interface tcp set global timestamps=enabled | Out-Null } catch {}
 
+    $exeName = if (Select-String -LiteralPath $configFile.FullName -Pattern '%BIN%winws2\.exe' -Quiet) { 'winws2.exe' } else { 'winws.exe' }
     $strategyName = [System.IO.Path]::GetFileNameWithoutExtension($configFile.Name)
     $escapedArgs = $finalArgs.Replace("^", "^^")
 
     $tmpBat = Join-Path $env:TEMP "zapret_install_service.tmp.bat"
     $lines = @(
         '@echo off',
-        ('sc create zapret binPath= "\"' + $binDir + 'winws.exe\" ' + $escapedArgs + '" DisplayName= "zapret" start= auto'),
+        ('sc create zapret binPath= "\"' + $binDir + $exeName + '\" ' + $escapedArgs + '" DisplayName= "zapret" start= auto'),
         'sc description zapret "Zapret DPI bypass software"',
         'sc start zapret',
         ('reg add "HKLM\System\CurrentControlSet\Services\zapret" /v zapret-discord-youtube /t REG_SZ /d "' + $strategyName + '" /f')
@@ -220,7 +346,7 @@ function Install-ZapretService {
 
 function Get-WinwsSnapshot {
     try {
-        return Get-CimInstance Win32_Process -Filter "Name='winws.exe'" |
+        return Get-CimInstance Win32_Process -Filter "Name='winws.exe' OR Name='winws2.exe'" |
             Select-Object ProcessId, CommandLine, ExecutablePath
     } catch {
         return @()
@@ -235,7 +361,7 @@ function Restore-WinwsSnapshot {
     $current = @()
     try { $current = (Get-WinwsSnapshot).CommandLine } catch { $current = @() }
 
-    Write-Host "[INFO] Restoring previously running winws instances..." -ForegroundColor DarkGray
+    Write-Host "[INFO] Restoring previously running winws/winws2 instances..." -ForegroundColor DarkGray
     foreach ($p in $snapshot) {
         if (-not $p.ExecutablePath) { continue }
         if ($current -and $current -contains $p.CommandLine) { continue }

@@ -12,16 +12,32 @@ if %errorlevel% neq 0 (
     exit /b
 )
 
-echo Removing autostart task "Zapret Autotest"...
-echo.
-schtasks /Delete /TN "Zapret Autotest" /F
+set REMOVED=0
 
+echo Removing autostart tasks...
+echo.
+
+schtasks /Delete /TN "Zapret Autotest" /F >nul 2>&1
 if %errorlevel% equ 0 (
-    echo.
-    echo [OK] Task "Zapret Autotest" successfully removed from autostart.
+    echo [OK] Task "Zapret Autotest" removed.
+    set /a REMOVED+=1
 ) else (
-    echo.
-    echo [ERROR] Failed to remove task "Zapret Autotest" or task does not exist.
+    echo [--] Task "Zapret Autotest" not found.
+)
+
+schtasks /Delete /TN "Zapret Quick Fix" /F >nul 2>&1
+if %errorlevel% equ 0 (
+    echo [OK] Task "Zapret Quick Fix" removed.
+    set /a REMOVED+=1
+) else (
+    echo [--] Task "Zapret Quick Fix" not found.
+)
+
+echo.
+if %REMOVED% gtr 0 (
+    echo [OK] Done. %REMOVED% task(s) removed from autostart.
+) else (
+    echo [INFO] No zapret autostart tasks found.
 )
 echo.
 pause
