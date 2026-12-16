@@ -52,7 +52,9 @@
    https://github.com/harbet333/zapret-youtube-Auto/releases
 
 3. Поместите папку `harbetAutotest` в корень папки с zapret. Должно получиться так:
+
 <img width="250" height="175" alt="image" src="https://github.com/user-attachments/assets/db88be21-4e9f-4c15-8e6e-0452e4a2c657" />
+
 ```text
 zapret-discord-youtube/
 ├─ bin/
